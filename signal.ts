@@ -1,87 +1,125 @@
-/*
- * ENGINE · the signal: what makes your racer move.
- * Implements the 20‑period EMA trend with a 5‑period RSI filter.
- * Added simple momentum check to avoid flat periods when price is stagnant.
- */
 import type { Snapshot } from "./racer.js";
 import type { Regime } from "./regime.js";
 
-export type Signal = { bias: "long" | "short" | "flat"; strength: number; reason: string };
-
-/** simple moving average of the last n close prices */
-const sma = (closes: number[], n: number): number => {
-  if (closes.length < n) return closes.reduce((a, b) => a + b, 0) / closes.length;
-  return closes.slice(-n).reduce((a, b) => a + b, 0) / n;
+export type Signal = {
+  bias: "long" | "short" | "flat";
+  strength: number;
+  reason: string;
 };
 
-/** 5‑period relative strength index */
-const rsi5 = (closes: number[]): number => {
-  if (closes.length < 6) return 50; // not enough data, neutral
-  const gains: number[] = [];
-  const losses: number[] = [];
-  for (let i = closes.length - 6; i < closes.length - 1; i++) {
-    const diff = closes[i + 1] - closes[i];
-    if (diff > 0) gains.push(diff);
-    else losses.push(-diff);
+function ema(values: number[], period: number): number {
+  if (values.length < period) return 0;
+
+  const k = 2 / (period + 1);
+  let result = values[0];
+
+  for (let i = 1; i < values.length; i++) {
+    result = values[i] * k + result * (1 - k);
   }
-  const avgGain = gains.reduce((a, b) => a + b, 0) / 5;
-  const avgLoss = losses.reduce((a, b) => a + b, 0) / 5;
-  if (avgLoss === 0) return 100;
-  const rs = avgGain / avgLoss;
+
+  return result;
+}
+
+function calculateRsi(values: number[], period = 14): number {
+  if (values.length <= period) return 50;
+
+  let gains = 0;
+  let losses = 0;
+
+  for (let i = values.length - period; i < values.length; i++) {
+    const change = values[i] - values[i - 1];
+
+    if (change > 0) gains += change;
+    else losses -= change;
+  }
+
+  if (losses === 0) return 100;
+
+  const rs = gains / losses;
   return 100 - 100 / (1 + rs);
-};
+}
 
-/** simple momentum: price change over last n candles */
-const momentum = (closes: number[], n: number): number => {
-  if (closes.length < n + 1) return 0;
-  const start = closes[closes.length - n - 1];
-  const end = closes[closes.length - 1];
-  return (end - start) / start; // relative change
-};
+export function signal(
+  snap: Snapshot,
+  regime: Regime
+): Signal {
+  const candles = snap.candles;
 
-export function signal(snap: Snapshot, regime: Regime): Signal {
-  const closes = snap.candles.map(c => c.c);
-  const ema20 = sma(closes, 20);
-  const rsi = rsi5(closes);
-  const lastPrice = closes[closes.length - 1];
-
-  // RSI filter first
-  if (rsi < 30 || rsi > 70) {
+  if (candles.length < 30) {
     return {
       bias: "flat",
       strength: 0,
-      reason: `RSI ${rsi.toFixed(1)} out of 30–70 range, avoiding over‑extension.`,
+      reason: "Not enough candles."
     };
   }
 
-  // Add momentum check: need at least 1% move over last 5 candles
-  const mom = momentum(closes, 5);
-  if (Math.abs(mom) < 0.01) {
+  const closes = candles.map(c => c.c);
+  const price = closes[closes.length - 1];
+
+  const ema8 = ema(closes.slice(-40), 8);
+  const ema21 = ema(closes.slice(-40), 21);
+
+  const rsi = calculateRsi(closes, 14);
+
+  const previousPrice = closes[closes.length - 4];
+  const momentum = price - previousPrice;
+
+  if (
+    !Number.isFinite(price) ||
+    price <= 0 ||
+    !Number.isFinite(ema8) ||
+    !Number.isFinite(ema21)
+  ) {
     return {
       bias: "flat",
       strength: 0,
-      reason: `Momentum ${ (mom * 100).toFixed(2) }% too low, price is stagnant.`,
+      reason: "Invalid market data."
     };
   }
 
-  if (lastPrice > ema20) {
+  // LONG: short-term trend is above long-term trend.
+  if (
+    ema8 > ema21 &&
+    price > ema8 &&
+    rsi >= 52 &&
+    rsi <= 72 &&
+    momentum > 0
+  ) {
+    const strength = Math.min(
+      0.85,
+      0.55 + Math.abs(ema8 - ema21) / price * 20
+    );
+
     return {
       bias: "long",
-      strength: 1,
-      reason: `Price ${lastPrice.toFixed(2)} above 20‑EMA ${ema20.toFixed(2)} with RSI ${rsi.toFixed(1)} and momentum ${(mom * 100).toFixed(2)}%.`,
+      strength,
+      reason: "EMA8 above EMA21, RSI " + rsi.toFixed(1) + ", upward momentum. Regime: " + regime + "."
     };
   }
-  if (lastPrice < ema20) {
+
+  // SHORT: short-term trend is below long-term trend.
+  if (
+    ema8 < ema21 &&
+    price < ema8 &&
+    rsi >= 28 &&
+    rsi <= 48 &&
+    momentum < 0
+  ) {
+    const strength = Math.min(
+      0.85,
+      0.55 + Math.abs(ema21 - ema8) / price * 20
+    );
+
     return {
       bias: "short",
-      strength: 1,
-      reason: `Price ${lastPrice.toFixed(2)} below 20‑EMA ${ema20.toFixed(2)} with RSI ${rsi.toFixed(1)} and momentum ${(mom * 100).toFixed(2)}%.`,
+      strength,
+      reason: "EMA8 below EMA21, RSI " + rsi.toFixed(1) + ", downward momentum. Regime: " + regime + "."
     };
   }
 
   return {
     bias: "flat",
     strength: 0,
-    reason: `Price equals 20‑EMA (${ema20.toFixed(2)}), no clear trend.`,
+    reason: "No confirmed trend. RSI " + rsi.toFixed(1) + ", regime " + regime + "."
   };
 }
