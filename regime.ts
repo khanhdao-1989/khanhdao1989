@@ -1,61 +1,64 @@
-/*
- * PIT STRATEGY · what kind of market is this?
- * Classify the market based on recent price action.
- *   • trending – price moves consistently up or down (EMA slope large).
- *   • ranging – price stays within a tight band (low volatility).
- *   • volatile – price swings a lot but without a clear direction.
- */
 import type { Snapshot } from "./racer.js";
 
 export type Regime = "trending" | "ranging" | "volatile" | "unknown";
 
-/**
- * Simple regime classifier.
- * Uses the last 20 candles to compute a 20‑period EMA and its slope.
- * Uses the last 5 candles to compute an average true range (ATR).
- * Thresholds are chosen as sensible defaults; they can be tuned later.
- */
+function ema(values: number[], period: number): number {
+  if (values.length < period) return 0;
+
+  const k = 2 / (period + 1);
+  let result = values[0];
+
+  for (let i = 1; i < values.length; i++) {
+    result = values[i] * k + result * (1 - k);
+  }
+
+  return result;
+}
+
+function atr(candles: Snapshot["candles"], period = 20): number {
+  if (candles.length < period + 1) return 0;
+
+  const trs: number[] = [];
+
+  for (let i = candles.length - period; i < candles.length; i++) {
+    const current = candles[i];
+    const previous = candles[i - 1];
+
+    trs.push(
+      Math.max(
+        current.h - current.l,
+        Math.abs(current.h - previous.c),
+        Math.abs(current.l - previous.c)
+      )
+    );
+  }
+
+  return trs.reduce((sum, value) => sum + value, 0) / trs.length;
+}
+
 export function regimeOf(snap: Snapshot): Regime {
   const candles = snap.candles;
-  if (candles.length < 20) return "unknown";
 
-  // ----- EMA (20) -----
-  const k = 2 / (20 + 1);
-  let ema = candles[0].c; // start EMA with first close
-  for (let i = 1; i < candles.length; i++) {
-    ema = candles[i].c * k + ema * (1 - k);
+  if (candles.length < 30) return "unknown";
+
+  const closes = candles.map(c => c.c);
+  const price = closes[closes.length - 1];
+
+  if (!Number.isFinite(price) || price <= 0) return "unknown";
+
+  const atrValue = atr(candles);
+  if (!Number.isFinite(atrValue) || atrValue <= 0) return "unknown";
+
+  const atrPct = atrValue / price;
+  const ema8 = ema(closes.slice(-40), 8);
+  const ema21 = ema(closes.slice(-40), 21);
+  const trendGap = Math.abs(ema8 - ema21) / price;
+
+  if (atrPct >= 0.015) return "volatile";
+
+  if (trendGap < 0.0012 && atrPct < 0.004) {
+    return "ranging";
   }
-  // slope: difference between last EMA and EMA 5 candles ago
-  const emaPast = (() => {
-    let e = candles[0].c;
-    for (let i = 1; i < candles.length - 5; i++) {
-      e = candles[i].c * k + e * (1 - k);
-    }
-    return e;
-  })();
-  const slope = (ema - emaPast) / emaPast; // relative change
 
-  // ----- ATR (5) -----
-  const recent = candles.slice(-5);
-  let trSum = 0;
-  for (let i = 0; i < recent.length; i++) {
-    const c = recent[i];
-    const prev = i > 0 ? recent[i - 1] : c;
-    const tr = Math.max(
-      c.h - c.l,
-      Math.abs(c.h - prev.c),
-      Math.abs(c.l - prev.c)
-    );
-    trSum += tr;
-  }
-  const atr = trSum / recent.length;
-  const price = candles[candles.length - 1].c;
-
-  // ----- thresholds -----
-  const trendThreshold = 0.001; // 0.1% change over 5 candles
-  const volatileThreshold = 0.005 * price; // 0.5% of price as ATR
-
-  if (Math.abs(slope) > trendThreshold) return "trending";
-  if (atr > volatileThreshold) return "volatile";
-  return "ranging";
+  return "trending";
 }
