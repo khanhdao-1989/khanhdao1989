@@ -49,7 +49,13 @@ export function sizeAndStops(
     return { size: 0, stop: lastClose, take: lastClose };
   }
 
-  const baseSize = 0.18 + sig.strength * 0.35;
+  const BASE_SIZE = 0.20;
+  const atrPct = atrValue / lastClose;
+  const strength = Math.max(0, Math.min(0.90, sig.strength));
+  // Only strong signals in calm trending conditions receive extra exposure.
+  const calm = regime === "trending" ? Math.max(0, Math.min(1, (0.012 - atrPct) / 0.008)) : 0;
+  const baseSize = BASE_SIZE * (strength / 0.50) +
+    0.64 * Math.pow(Math.max(0, (strength - 0.70) / 0.20), 3) * calm;
 
   let volatilityFactor = 1;
 
@@ -57,13 +63,11 @@ export function sizeAndStops(
   else if (regime === "ranging") volatilityFactor = 0.80;
   else if (regime === "unknown") volatilityFactor = 0.65;
 
-  const atrPct = atrValue / lastClose;
-
   if (atrPct >= 0.02) volatilityFactor *= 0.75;
 
   const size = Math.max(
     0,
-    Math.min(0.60, baseSize * volatilityFactor)
+    Math.min(1.00, baseSize * volatilityFactor)
   );
 
   const direction = sig.bias === "long" ? 1 : -1;
