@@ -6,11 +6,11 @@
 import type { Candle, Snapshot } from "./racer.js";
 
 /**
- * Fetch 5-minute candles (or any interval) for the given asset.
+ * Fetch candles (4h by default) for the given asset.
  */
 export async function candles(
   asset: string,
-  interval = "5m",
+  interval = "4h",
   days = 30
 ): Promise<Candle[]> {
   const endTime = Date.now();
@@ -38,7 +38,7 @@ export async function candles(
     v: string;
   }[];
 
-  return rows.map(x => ({
+  const mapped = rows.map(x => ({
     t: x.t,
     o: +x.o,
     h: +x.h,
@@ -46,6 +46,9 @@ export async function candles(
     c: +x.c,
     v: +x.v,
   }));
+  const intervalMs = interval === "4h" ? 14_400_000 : undefined;
+  return mapped.filter(c => intervalMs === undefined || c.t + intervalMs <= endTime)
+    .sort((a,b) => a.t-b.t);
 }
 
 /**
@@ -140,16 +143,23 @@ export async function openInterest(asset: string): Promise<number> {
  */
 export async function snapshot(
   asset: string,
-  interval = "5m"
+  interval = "4h"
 ): Promise<Snapshot> {
   const [c, f, oi] = await Promise.all([
     candles(asset, interval, 30),
-    fundingRate(asset),
-    openInterest(asset),
+    fundingRate(asset).catch(() => undefined),
+    openInterest(asset).catch(() => undefined),
   ]);
 
   // Keep only the most recent 60 candles for speed.
   const recent = c.slice(-60);
+  if (recent.length < 30 || recent.some((bar, i) =>
+    ![bar.t, bar.o, bar.h, bar.l, bar.c, bar.v].every(Number.isFinite) ||
+    bar.l <= 0 || bar.l > Math.min(bar.o, bar.c) || bar.h < Math.max(bar.o, bar.c) ||
+    bar.v < 0 || (interval === "4h" && i > 0 && bar.t - recent[i-1].t !== 14_400_000)
+  )) throw new Error("Missing or invalid candles; keep existing target.");
+  if (interval === "4h" && Date.now() - recent.at(-1)!.t >= 2 * 14_400_000 + 60_000)
+    throw new Error("Stale closed candles; keep existing target.");
 
   return {
     asset,
