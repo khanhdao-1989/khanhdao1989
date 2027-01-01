@@ -25,6 +25,7 @@ export type Decision = {
   stop: number | null;
   take: number | null;
   reason: string;
+  hold?: boolean;
 };
 
 export function parseSnapshot(text: string): Snapshot {
@@ -55,13 +56,17 @@ export function parseSnapshot(text: string): Snapshot {
 }
 
 export async function decide(snap: Snapshot): Promise<Decision> {
-  if (snap.candles.length < 30) {
+  if (snap.candles.length < 30 || snap.candles.some((c, i) =>
+    ![c.t,c.o,c.h,c.l,c.c,c.v].every(Number.isFinite) ||
+    c.l <= 0 || c.l > Math.min(c.o,c.c) || c.h < Math.max(c.o,c.c) || c.v < 0 ||
+    (i > 0 && c.t <= snap.candles[i-1].t))) {
     return {
       action: "flat",
       size: 0,
       stop: null,
       take: null,
-      reason: "Not enough candles to decide."
+      reason: "Insufficient or invalid candles; keep existing target.",
+      hold: true
     };
   }
 
@@ -80,13 +85,14 @@ export async function decide(snap: Snapshot): Promise<Decision> {
 
   const risk = sizeAndStops(snap, sig, regime);
 
-  if (risk.size <= 0) {
+  if (!Number.isFinite(risk.size) || risk.size <= 0 || !Number.isFinite(risk.stop) || !Number.isFinite(risk.take)) {
     return {
       action: "flat",
       size: 0,
       stop: null,
       take: null,
-      reason: "Position size unavailable; staying flat."
+      reason: "Position size unavailable; keep existing target.",
+      hold: true
     };
   }
 
@@ -95,4 +101,18 @@ export async function decide(snap: Snapshot): Promise<Decision> {
     ...risk,
     reason: `${sig.reason} | strength=${sig.strength.toFixed(2)}`
   };
+}
+
+/** Absolute signed position target; null means do not submit an order. */
+export function targetForDecision(d: Decision, previous?: number): number | null {
+  if (d.hold) return null;
+  if (d.action === "flat") return 0;
+  if (!Number.isFinite(d.size) || d.size < 0) return null;
+  const target = Math.round(Math.min(1, d.size) * 100) / 100 *
+    (d.action === "long" ? 1 : -1);
+  // Only suppress insignificant same-direction adjustments, not exits or reversals.
+  if (previous !== undefined && Math.abs(previous) <= 1 &&
+      target !== 0 && previous !== 0 && Math.sign(target) === Math.sign(previous) &&
+      Math.abs(target - previous) < 0.03 - 1e-9) return previous;
+  return target;
 }
