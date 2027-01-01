@@ -7,15 +7,13 @@
 
 import { account, signMessage } from "./elyra-sdk/eth.js";
 import { snapshot } from "./data.js";
-import { decide } from "./racer.js";
+import { decide, targetForDecision } from "./racer.js";
 
 const ARENA =
   process.env.ARENA_URL || "https://elyraprotocol.com/api/arena";
 
 const MARKETS = ["BTC", "ETH", "SOL"];
 const EVERY_MINUTES = 15;
-
-const MIN_TARGET_CHANGE = 0.12;
 
 // In this secondary Racer repository, AGENT_KEY stores the Racer key.
 const racerKey = process.env.AGENT_KEY;
@@ -144,61 +142,28 @@ for (;;) {
     try {
       console.log(`Checking ${market}...`);
 
-      const marketSnapshot = await snapshot(market);
+      const marketSnapshot = await snapshot(market, "4h");
       const decision = await decide(marketSnapshot);
 
-      const size = Math.max(
-        0,
-        Math.min(0.60, Number(decision.size) || 0)
-      );
-
-      const target =
-        Math.round(
-          (
-            decision.action === "long"
-              ? size
-              : decision.action === "short"
-                ? -size
-                : 0
-          ) * 100
-        ) / 100;
-
-      console.log(
-        `${market}: signal=${decision.action}, ` +
-        `size=${size.toFixed(2)}, target=${target}, ` +
-        `reason=${decision.reason}`
-      );
-
       const previous = held[market];
-
-      if (previous !== undefined) {
-        const sameDirection =
-          previous !== 0 &&
-          target !== 0 &&
-          Math.sign(previous) === Math.sign(target);
-
-        if (
-          sameDirection &&
-          Math.abs(target - previous) < MIN_TARGET_CHANGE
-        ) {
-          console.log(
-            `${market}: small position change ignored; keeping ${previous}.`
-          );
-          continue;
-        }
-
-        if (previous === target) {
-          console.log(`${market}: unchanged, no order needed.`);
-          continue;
-        }
+      const target = targetForDecision(decision, previous);
+      console.log(`${market}: signal=${decision.action}, target=${target}, reason=${decision.reason}`);
+      if (target === null) {
+        problem ||= `${market}: ${decision.reason}`;
+        continue;
+      }
+      if (previous === target) {
+        console.log(`${market}: unchanged, no order needed.`);
+        continue;
       }
 
-      if (await send(market, target, decision.reason)) {
-        held[market] = target;
+      // Space even failed/ambiguous order attempts by at least 61 seconds.
+      try {
+        if (await send(market, target, decision.reason)) held[market] = target;
+        else problem ||= `${market}: order rejected`;
+      } finally {
+        await sleep(61_000);
       }
-
-      // Arena accepts one order per minute.
-      await sleep(61_000);
 
     } catch (error) {
       const message = (error as Error).message;
