@@ -1,21 +1,14 @@
-/*
- * ELYRA ARENA RACER
- * Secondary account configuration.
- * AGENT_KEY in this Racer repository contains the Racer private key.
- * Do not use the Agent wallet key here.
- */
-
 import { account, signMessage } from "./elyra-sdk/eth.js";
 import { snapshot } from "./data.js";
 import { decide, targetForDecision } from "./racer.js";
 
 const ARENA =
-  process.env.ARENA_URL || "https://elyraprotocol.com/api/arena";
+  process.env.ARENA_URL ||
+  "https://elyraprotocol.com/api/arena";
 
 const MARKETS = ["BTC", "ETH", "SOL"];
 const EVERY_MINUTES = 15;
 
-// In this secondary Racer repository, AGENT_KEY stores the Racer key.
 const racerKey = process.env.AGENT_KEY;
 
 if (!racerKey) {
@@ -35,7 +28,7 @@ console.log("==================================");
 console.log("ELYRA SECONDARY RACER STARTED");
 console.log(`Racer wallet: ${me.address}`);
 console.log(`Markets: ${MARKETS.join(", ")}`);
-console.log(`Check interval: ${EVERY_MINUTES} minutes`);
+console.log(`Strategy timeframe: 4h | Check interval: ${EVERY_MINUTES} minutes`);
 console.log("==================================");
 
 async function ping(status: string) {
@@ -50,7 +43,7 @@ async function ping(status: string) {
     const response = await fetch(ARENA, {
       method: "POST",
       headers: {
-        "Content-Type": "application/json"
+        "Content-Type": "application/json",
       },
       body: JSON.stringify({
         action: "ping",
@@ -118,9 +111,20 @@ async function send(
   };
 
   if (!response.ok) {
+    const error = String(result.error ?? "").trim();
+
+    if (
+      error.toLowerCase().replace(/\.$/, "") ===
+      "nothing to change: the racer already holds that position"
+    ) {
+      console.log(`${market}: target already held on Arena.`);
+      return true;
+    }
+
     console.log(
-      `${market}: order not executed - ${result.error ?? response.status}`
+      `${market}: order not executed - ${error || response.status}`
     );
+
     return false;
   }
 
@@ -147,20 +151,27 @@ for (;;) {
 
       const previous = held[market];
       const target = targetForDecision(decision, previous);
-      console.log(`${market}: signal=${decision.action}, target=${target}, reason=${decision.reason}`);
+
+      console.log(
+        `${market}: signal=${decision.action}, target=${target}, reason=${decision.reason}`
+      );
+
       if (target === null) {
         problem ||= `${market}: ${decision.reason}`;
         continue;
       }
+
       if (previous === target) {
         console.log(`${market}: unchanged, no order needed.`);
         continue;
       }
 
-      // Space even failed/ambiguous order attempts by at least 61 seconds.
       try {
-        if (await send(market, target, decision.reason)) held[market] = target;
-        else problem ||= `${market}: order rejected`;
+        if (await send(market, target, decision.reason)) {
+          held[market] = target;
+        } else {
+          problem ||= `${market}: order rejected`;
+        }
       } finally {
         await sleep(61_000);
       }
